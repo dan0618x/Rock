@@ -1,5 +1,5 @@
 // HUD：左上小地圖與三鈕、右上資源、右中事件、左下分類、中下編隊、右下指令。沿用操作原型的配置與規則。
-import { BUILDS, EXPAND, MINE_CAP, PROD, TY, type TypeId } from '../sim/data';
+import { BUILDS, MINE_CAP, PROD, TY, type TypeId } from '../sim/data';
 import { S as SUB } from '../sim/math';
 import { GH, GW } from '../sim/nav';
 import {
@@ -78,7 +78,7 @@ export function bindPress(el: HTMLElement, tap: (el: HTMLElement) => void, long?
 const costTxt = (c?: [number, number] | null) => (c ? c[0] + (c[1] ? '/' + c[1] : '') : '');
 interface Def {
   ch: string; lb: string; cls?: string; cost?: [number, number] | null;
-  unit?: TypeId; up?: 'upg' | 'exp'; place?: boolean;
+  unit?: TypeId; up?: 'upg'; place?: boolean;
   on?: () => boolean; cdf?: () => number; lock?: () => string;
   onTap?: (el: HTMLElement) => void; onLong?: (el: HTMLElement) => void;
 }
@@ -359,12 +359,11 @@ function cmdDefs(): { k: ReturnType<typeof selKind>; defs: Def[]; place?: boolea
         onLong: () => toggleLoop(selKind().es, u),
       });
     if (t === 'base') {
-      const upBtn = (kind: 'upg' | 'exp', ch: string, lb: string) => {
+      const upBtn = (kind: 'upg', ch: string, lb: string) => {
         const n = nextUp(g, ME, kind);
         defs.push({ ch, lb, cost: n.max ? null : n.cost, up: kind, cdf: () => qRem(q => q.kind === kind), onTap: () => upgrade(selKind().es, kind) });
       };
       upBtn('upg', '升', '升級');
-      upBtn('exp', '擴', '擴建');
       defs.push({ ch: '召', lb: '回採', onTap: () => recall() });
     }
   }
@@ -449,7 +448,7 @@ function updCmds() {
       const lp = k.es.some(x => x.loop === d.unit);
       badge = (lp ? '∞' : '') + (n ? n : '');
     }
-    if (d.up) badge = d.up === 'upg' ? 'Lv' + g.teams[ME].baseLv : g.teams[ME].exp + '/' + EXPAND.add.length;
+    if (d.up) badge = 'Lv' + g.teams[ME].baseLv;
     b.querySelector('.badge')!.textContent = badge;
     // 指針式倒數：從 12 點鐘方向順時針掃過，未完成的部分蓋暗
     const rem = d.cdf ? Math.max(0, Math.min(1, d.cdf())) : 0, ov = b.querySelector('.cdov') as HTMLElement;

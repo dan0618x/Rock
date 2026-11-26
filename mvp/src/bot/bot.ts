@@ -1,9 +1,9 @@
 // 電腦對手（普通難度）：只透過指令操作、只看得到迷霧外的東西，跟玩家一樣。
 // 每 0.5 秒思考一次。決策完全由遊戲狀態決定，同一場重播結果相同。
-import { MAP_H, MAP_W, PROD, TY, type TypeId } from '../sim/data';
+import { GAS, MAP_H, MAP_W, MINE_CAP, PROD, TY, type TypeId } from '../sim/data';
 import { S, dist2, px, randInt } from '../sim/math';
 import {
-  FIELD_COUNT, K, afford, baseOf, buildReq, canSee, check, fieldSpot, isB, isCombat, isRes, nextUp, own, placeCheck,
+  FIELD_COUNT, K, afford, baseOf, buildReq, canSee, check, fieldSpot, gasWorkers, geyserUnder, isB, isCombat, isRes, nextUp, own, placeCheck,
   plannedSites, popCap, popUsed, unitReq, upInProgress, type Game,
 } from '../sim/sim';
 import type { Cmd, Ent, Team } from '../sim/types';
@@ -60,15 +60,25 @@ export class Bot {
     const idle = workers.filter(w => w.order.k === 'idle');
     if (idle.length) push({ c: 'recall', ids: [] });
     const queued = bases.reduce((n, b) => n + b.q.filter(q => q.type === 'worker').length, 0);
-    const want = Math.min(20, bases.length * 8 + 2);
+    const pumps = own(g, t, e => e.type === 'pump' && e.built);
+    const want = Math.min(60, bases.length * MINE_CAP + pumps.length * GAS.cap + 2);
     const room = popCap(g, t) - popUsed(g, t);
     for (const b of bases) {
       if (workers.length + queued < want && b.q.length === 0 && room > 0) push({ c: 'produce', ids: [b.id], type: 'worker' });
     }
-    // 人口快滿就擴建
-    const n = nextUp(g, t, 'exp');
-    const margin = this.sec(g) < 240 ? 2 : 5;
-    if (!n.max && room <= margin && !upInProgress(g, t, 'exp') && bases.length) push({ c: 'up', ids: bases.map(b => b.id), kind: 'exp' });
+    // 採氣站缺人就從採礦的工兵裡調
+    for (const p of pumps) {
+      if (gasWorkers(g, p) >= GAS.cap || (geyserUnder(g, p)?.amt || 0) <= 0) continue;
+      let best: Ent | null = null, bd = Infinity;
+      for (const w of workers) {
+        if (w.order.k !== 'gather' || w.carry) continue;
+        const r = g.byId.get(w.order.res);
+        if (!r || r.type !== 'scrap') continue;
+        const d = dist2(w.x, w.y, p.x, p.y);
+        if (d < bd) { bd = d; best = w; }
+      }
+      if (best) push({ c: 'gather', ids: [best.id], res: p.id });
+    }
   }
 
   private count(g: Game, type: TypeId) {
@@ -83,16 +93,21 @@ export class Bot {
     const turrets = this.count(g, 'turret'), bases = this.count(g, 'base');
     const done = (ty: TypeId) => own(g, t, e => e.type === ty && e.built).length;
     const labs = this.count(g, 'lab');
+    // 補給站：人口快滿就蓋，同時最多蓋 1～2 座
+    const room = popCap(g, t) - popUsed(g, t) + own(g, t, e => e.type === 'supply' && !e.built).length * 8 + plannedSites(g, t).filter(p => p.type === 'supply').length * 8;
+    const supplyBusy = own(g, t, e => e.type === 'supply' && !e.built).length + plannedSites(g, t).filter(p => p.type === 'supply').length;
+    const needSupply = popCap(g, t) < 100 && room <= (sec < 180 ? 3 : 8) && supplyBusy < (sec > 300 ? 2 : 1);
     let want: TypeId | null = null;
-    if (pumps < 1 && workers >= 5) want = 'pump';
-    else if (barracks < 1) want = 'barracks';
+    if (needSupply) want = 'supply';
+    else if (barracks < 1 && workers >= 13) want = 'barracks';
+    else if (pumps < 1 && workers >= 14) want = 'pump';
     else if (pumps < 2 && done('barracks') >= 1) want = 'pump';
     else if (T.baseLv >= 2 && airbase < 1) want = 'airbase';
     else if (bases < 2 && sec > 330) want = 'base';
     else if (turrets < 1 && sec > 240) want = 'turret';
     else if (barracks < 2 && sec > 300 && T.scrap > 250 * K) want = 'barracks';
     else if (T.baseLv >= 3 && labs < 1) want = 'lab';
-    else if (pumps < 4 && bases >= 2 && done('base') >= 2) want = 'pump';
+    else if (pumps < 4 && done('base') >= 2) want = 'pump';
     else if (barracks < 3 && sec > 540 && T.scrap > 400 * K) want = 'barracks';
     else if (airbase < 2 && sec > 600 && T.gas > 300 * K) want = 'airbase';
     else if (bases < 3 && sec > 720 && T.scrap > 500 * K) want = 'base';
@@ -105,10 +120,23 @@ export class Bot {
       if (!n.max && afford(g, t, n.cost)) push({ c: 'up', ids: bs.map(b => b.id), kind: 'upg' });
     }
     if (!want || buildReq(g, t, want) || !afford(g, t, TY[want].cost)) return;
-    const spot = want === 'base' ? this.expansionSpot(g) : this.findSpot(g, want);
+    const spot = want === 'base' ? this.expansionSpot(g) : want === 'pump' ? this.geyserSpot(g) : this.findSpot(g, want);
     if (!spot) return;
     const w = this.pickWorker(g, spot);
     if (w) push({ c: 'build', ids: [w.id], type: want, x: spot.x, y: spot.y });
+  }
+
+  /** 自己主堡旁邊還沒蓋採氣站的氣泉 */
+  private geyserSpot(g: Game) {
+    const bases = own(g, this.team, e => e.type === 'base' && e.built);
+    let best: { x: number; y: number } | null = null, bd = Infinity;
+    for (const gy of g.ents) {
+      if (gy.dead || gy.type !== 'geyser' || gy.amt <= 0) continue;
+      const x = Math.trunc(gy.x / S), y = Math.trunc(gy.y / S);
+      if (!placeCheck(g, this.team, 'pump', x, y).ok) continue;
+      for (const b of bases) { const d = dist2(b.x, b.y, gy.x, gy.y); if (d < px(400) * px(400) && d < bd) { bd = d; best = { x, y }; } }
+    }
+    return best;
   }
 
   /** 依序找還沒蓋主堡的擴張點 */

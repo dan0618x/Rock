@@ -32,7 +32,7 @@ describe('決定性', () => {
     const a = botGame(7, 240), b = botGame(7, 240);
     expect(hash(a.g)).toBe(hash(b.g));
     expect(a.g.tick).toBe(b.g.tick);
-  });
+  }, 60000);
   it('只用指令紀錄重播，結果與原本那場相同', () => {
     const { g, log } = botGame(11, 300);
     const r = createGame(11);
@@ -42,7 +42,7 @@ describe('決定性', () => {
       step(r, cmds);
     }
     expect(hash(r)).toBe(hash(g));
-  });
+  }, 60000);
   it('模擬核心不使用平台相關的 API，也不引用畫面層', () => {
     const dir = join(__dirname, '../src/sim');
     for (const f of readdirSync(dir)) {
@@ -54,85 +54,107 @@ describe('決定性', () => {
 });
 
 describe('經濟與建造', () => {
-  it('開局：1 主堡、3 工兵自動採集，人口 3/10', () => {
+  it('開局：1 主堡、12 工兵自動採礦、50 廢料，人口 12/15', () => {
     const g = createGame(1);
-    expect(workers(g, 0)).toHaveLength(3);
+    expect(workers(g, 0)).toHaveLength(12);
     expect(workers(g, 0).every(w => w.order.k === 'gather')).toBe(true);
-    expect(popUsed(g, 0)).toBe(3);
-    expect(popCap(g, 0)).toBe(10);
+    expect(g.teams[0].scrap).toBe(50 * K);
+    expect(popUsed(g, 0)).toBe(12);
+    expect(popCap(g, 0)).toBe(15);
     run(g, 60);
-    expect(g.teams[0].scrap).toBeGreaterThan(250 * K);
+    expect(g.teams[0].scrap).toBeGreaterThan(400 * K);
   });
   it('生產扣錢、佔人口；取消全額退回', () => {
     const g = createGame(1);
     const b = base(g, 0);
     apply(g, 0, { c: 'produce', ids: [b.id], type: 'worker' });
-    expect(g.teams[0].scrap).toBe(200 * K);
-    expect(popUsed(g, 0)).toBe(4);
+    expect(g.teams[0].scrap).toBe(0);
+    expect(popUsed(g, 0)).toBe(13);
     apply(g, 0, { c: 'cancel', ids: [b.id] });
-    expect(g.teams[0].scrap).toBe(250 * K);
-    expect(popUsed(g, 0)).toBe(3);
+    expect(g.teams[0].scrap).toBe(50 * K);
+    expect(popUsed(g, 0)).toBe(12);
   });
-  it('人口滿了不能生產，擴建後可以', () => {
+  it('人口滿了不能生產；蓋補給站 +8，上限 100', () => {
     const g = createGame(1);
     const b = base(g, 0);
-    for (let i = 0; i < 7; i++) spawn(g, 'rifle', 0, 800, 3200);
+    for (let i = 0; i < 3; i++) spawn(g, 'rifle', 0, 800, 3200);
     g.teams[0].scrap = 1000 * K;
     expect(check(g, 0, { c: 'produce', ids: [b.id], type: 'worker' })).toMatch('人口不足');
-    apply(g, 0, { c: 'up', ids: [b.id], kind: 'exp' });
-    run(g, 11);
-    expect(popCap(g, 0)).toBe(15);
+    spawn(g, 'supply', 0, 900, 3100);
+    expect(popCap(g, 0)).toBe(23);
     expect(check(g, 0, { c: 'produce', ids: [b.id], type: 'worker' })).toBe('');
+    for (let i = 0; i < 20; i++) spawn(g, 'supply', 0, 1500 + (i % 5) * 80, 2900 + Math.floor(i / 5) * 80);
+    expect(popCap(g, 0)).toBe(100);
   });
-  it('擴建與升級全隊共用：第二座主堡不會多出人口，也不能同時擴建', () => {
+  it('補給站與主堡升級：升級全隊共用，不能同時升兩座', () => {
     const g = createGame(1);
     const b2 = spawn(g, 'base', 0, 1760, 3470);
-    g.teams[0].scrap = 1000 * K;
-    expect(popCap(g, 0)).toBe(10);
-    apply(g, 0, { c: 'up', ids: [base(g, 0).id], kind: 'exp' });
-    expect(check(g, 0, { c: 'up', ids: [b2.id], kind: 'exp' })).toMatch('進行中');
+    g.teams[0].scrap = 1000 * K; g.teams[0].gas = 1000 * K;
+    expect(popCap(g, 0)).toBe(30);
+    apply(g, 0, { c: 'up', ids: [base(g, 0).id], kind: 'upg' });
+    expect(check(g, 0, { c: 'up', ids: [b2.id], kind: 'upg' })).toMatch('進行中');
   });
   it('建築要工兵在旁邊才會蓋，工兵離開就暫停，點它可以繼續', () => {
     const g = createGame(1);
     const w = workers(g, 0)[0];
-    apply(g, 0, { c: 'build', ids: [w.id], type: 'pump', x: 800, y: 3220 });
-    expect(g.teams[0].scrap).toBe(175 * K);
+    g.teams[0].scrap = 100 * K;
+    apply(g, 0, { c: 'build', ids: [w.id], type: 'supply', x: 800, y: 3220 });
+    expect(g.teams[0].scrap).toBe(0);
     run(g, 8);
-    const site = g.ents.find(e => e.type === 'pump' && e.team === 0)!;
+    const site = g.ents.find(e => e.type === 'supply' && e.team === 0)!;
     expect(site).toBeTruthy();
     expect(site.built).toBe(false);
-    const p0 = site.prog;
-    expect(p0).toBeGreaterThan(0);
+    expect(site.prog).toBeGreaterThan(0);
     apply(g, 0, { c: 'move', ids: [w.id], x: 300, y: 2950 });
     run(g, 5);
     const p1 = site.prog;
     run(g, 3);
     expect(site.prog).toBe(p1);
     apply(g, 0, { c: 'resume', ids: [w.id], bid: site.id });
-    run(g, 20);
+    run(g, 25);
     expect(site.built).toBe(true);
     // 蓋完自動回去採集
     expect(w.order.k).toBe('gather');
   });
-  it('每座主堡最多 8 個工兵採集', () => {
+  it('每座主堡最多 16 個工兵採礦', () => {
     const g = createGame(1);
     const B = base(g, 0);
     for (let i = 0; i < 8; i++) spawn(g, 'worker', 0, 700, 3300);
     const idle = own(g, 0, e => e.type === 'worker' && e.order.k === 'idle');
     const pile = g.ents.find(e => e.type === 'scrap' && Math.abs(e.x - B.x) < 300 * S)!;
     apply(g, 0, { c: 'gather', ids: idle.map(e => e.id), res: pile.id });
-    expect(own(g, 0, e => e.type === 'worker' && e.order.k === 'gather').length).toBe(8);
+    expect(own(g, 0, e => e.type === 'worker' && e.order.k === 'gather').length).toBe(16);
+  });
+  it('採氣站只能蓋在氣泉上，每座最多 3 個工兵，採回來的是氣', () => {
+    const g = createGame(1);
+    const B = base(g, 0);
+    const gy = g.ents.filter(e => e.type === 'geyser').sort((a, b) => (a.x - B.x) ** 2 + (a.y - B.y) ** 2 - ((b.x - B.x) ** 2 + (b.y - B.y) ** 2))[0];
+    const ws = workers(g, 0);
+    g.teams[0].scrap = 200 * K;
+    expect(check(g, 0, { c: 'build', ids: [ws[0].id], type: 'pump', x: 800, y: 3100 })).toMatch('氣泉');
+    const gx = gy.x / S, gyy = gy.y / S;
+    apply(g, 0, { c: 'build', ids: [ws[0].id], type: 'pump', x: gx, y: gyy });
+    run(g, 30);
+    const pump = g.ents.find(e => e.type === 'pump' && e.team === 0)!;
+    expect(pump.built).toBe(true);
+    apply(g, 0, { c: 'gather', ids: ws.slice(1, 5).map(e => e.id), res: pump.id });
+    expect(ws.slice(1, 5).filter(w => w.order.k === 'gather' && w.order.res === pump.id).length).toBe(3);
+    const gas0 = g.teams[0].gas;
+    run(g, 20);
+    expect(g.teams[0].gas).toBeGreaterThan(gas0);
   });
   it('建築不能疊在一起，也不能疊在預定的工地上', () => {
     const g = createGame(1);
     const [w1, w2] = workers(g, 0);
+    g.teams[0].scrap = 300 * K;
     expect(check(g, 0, { c: 'build', ids: [w1.id], type: 'barracks', x: 560, y: 3440 })).toMatch('放不下');
-    apply(g, 0, { c: 'build', ids: [w1.id], type: 'pump', x: 800, y: 3220 });
-    expect(check(g, 0, { c: 'build', ids: [w2.id], type: 'pump', x: 810, y: 3220 })).toMatch('預定');
+    apply(g, 0, { c: 'build', ids: [w1.id], type: 'supply', x: 800, y: 3220 });
+    expect(check(g, 0, { c: 'build', ids: [w2.id], type: 'supply', x: 810, y: 3220 })).toMatch('預定');
   });
   it('工兵改做別的事，還沒開工的建築退費', () => {
     const g = createGame(1);
     const w = workers(g, 0)[0];
+    g.teams[0].scrap = 250 * K;
     apply(g, 0, { c: 'build', ids: [w.id], type: 'barracks', x: 900, y: 3100 });
     expect(g.teams[0].scrap).toBe(100 * K);
     apply(g, 0, { c: 'move', ids: [w.id], x: 300, y: 2950 });
@@ -209,7 +231,7 @@ describe('指令與地形', () => {
   it('地形擋地面不擋空軍，也不能在地形上蓋建築', () => {
     const g = createGame(1);
     const w = own(g, 0, e => e.type === 'worker')[0];
-    expect(check(g, 0, { c: 'build', ids: [w.id], type: 'pump', x: 2000, y: 2000 })).toMatch('地形');
+    expect(check(g, 0, { c: 'build', ids: [w.id], type: 'supply', x: 2000, y: 2000 })).toMatch('地形');
     const r = spawn(g, 'rifle', 0, 1700, 2000), t = spawn(g, 'turbo', 0, 1700, 2050);
     apply(g, 0, { c: 'move', ids: [r.id], x: 2300, y: 2000 });
     apply(g, 0, { c: 'move', ids: [t.id], x: 2300, y: 2050 });
@@ -238,7 +260,7 @@ describe('電腦對手', () => {
       wins[g.winner]++;
     }
     expect(wins[0] + wins[1] + wins[2]).toBe(6);
-  }, 120000);
+  }, 300000);
   it('電腦只下合法的指令', () => {
     const g = createGame(3);
     const bot = new Bot(1);

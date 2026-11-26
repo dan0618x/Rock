@@ -1,7 +1,7 @@
 // 電腦對手互打：node 下執行，印出每場結果與時間
 import { Bot } from '../src/bot/bot';
 import { TY } from '../src/sim/data';
-import { createGame, hash, step, type TeamCmd } from '../src/sim/sim';
+import { createGame, hash, popCap, popUsed, step, type TeamCmd } from '../src/sim/sim';
 
 const n = Number(process.argv[2] || 5);
 const verbose = process.argv.includes('-v');
@@ -19,7 +19,7 @@ for (let s = 1; s <= n; s++) {
       const sum = (t: 0 | 1) => {
         const c: Record<string, number> = {};
         for (const e of g.ents) if (e.team === t) c[TY[e.type].ch] = (c[TY[e.type].ch] || 0) + 1;
-        return Object.entries(c).map(([k, v]) => k + v).join(' ') + ` 廢${Math.floor(g.teams[t].scrap / 1000)} 氣${Math.floor(g.teams[t].gas / 1000)} Lv${g.teams[t].baseLv} 擴${g.teams[t].exp}`;
+        return Object.entries(c).map(([k, v]) => k + v).join(' ') + ` 廢${Math.floor(g.teams[t].scrap / 1000)} 氣${Math.floor(g.teams[t].gas / 1000)} Lv${g.teams[t].baseLv} 人口${popUsed(g, t)}/${popCap(g, t)}`;
       };
       console.log(`  ${Math.round(g.tick / 20 / 60)}m  A[${sum(0)}]  B[${sum(1)}]`);
     }

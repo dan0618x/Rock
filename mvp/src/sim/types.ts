@@ -17,7 +17,7 @@ export type Order =
   | { k: 'build'; type: TypeId; x: number; y: number; bid: number };
 
 export interface QItem {
-  kind: 'unit' | 'upg' | 'exp';
+  kind: 'unit' | 'upg';
   type?: TypeId;
   t: number;
   total: number;
@@ -54,6 +54,8 @@ export interface Ent {
   loop: TypeId | null;
   rally: { x: number; y: number; res: number } | null;
   carry: number;
+  /** 帶的是氣（否則是廢料） */
+  cg: boolean;
   amt: number;
   nav: Nav | null;
   /** 抽氣塔目前產量（每秒 ×1000） */
@@ -71,7 +73,6 @@ export interface TeamState {
   scrap: number;
   gas: number;
   baseLv: number;
-  exp: number;
   /** 統計 */
   stats: { made: number; lost: number; killed: number; mined: number; gassed: number };
 }
@@ -88,7 +89,7 @@ export type Cmd =
   | { c: 'resume'; ids: number[]; bid: number }
   | { c: 'produce'; ids: number[]; type: TypeId }
   | { c: 'loop'; ids: number[]; type: TypeId }
-  | { c: 'up'; ids: number[]; kind: 'upg' | 'exp' }
+  | { c: 'up'; ids: number[]; kind: 'upg' }
   | { c: 'rally'; ids: number[]; x: number; y: number; res?: number }
   | { c: 'cancel'; ids: number[] }
   | { c: 'cancelSite'; ids: number[] }

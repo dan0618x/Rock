@@ -6,11 +6,11 @@
 //  - 物件圖層（建築、單位、血條、文字）：容器等比縮放，子物件放在 (x, y*K)，再往上畫高度
 // 單位只有四個方向（右下、右上，往左的兩個用左右鏡像）：右下用「斜前方」、右上用「斜後方」。
 import { Application, Assets, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
-import { MINE_CAP, PROD, PUMP, TY, type TypeId } from '../sim/data';
+import { GAS, MINE_CAP, PROD, TY, type TypeId } from '../sim/data';
 import { TERRAIN } from '../sim/map';
 import { S as SUB } from '../sim/math';
 import { GH, GW } from '../sim/nav';
-import { builderOf, isAir, isB, isRes, minersOf, placeCheck, plannedSites, visibleAt } from '../sim/sim';
+import { builderOf, gasWorkers, isAir, isB, isRes, minersOf, placeCheck, plannedSites, visibleAt } from '../sim/sim';
 import type { Ent } from '../sim/types';
 import { ME, W, H, cam, st, view, now } from './state';
 
@@ -242,6 +242,15 @@ function makeView(e: { type: TypeId; team: number; r: number }, ghost = false): 
   const root = new Container(), fig = new Container();
   root.addChild(fig);
   const v: View = { root, fig, dx: e.team === ME ? 1 : -1, front: e.team === ME ? false : true, key: '', ghost };
+  if (e.type === 'geyser') {
+    const g = new Graphics();
+    g.ellipse(0, 0, r, r * K).fill(0x3a3a2e).stroke({ width: 2, color: 0x24241c });
+    g.ellipse(0, -2, r * 0.55, r * 0.55 * K).fill({ color: C.gas, alpha: 0.55 });
+    g.ellipse(0, -10, r * 0.35, r * 0.6).fill({ color: C.gas, alpha: 0.18 });
+    fig.addChild(g);
+    L.obj.addChild(root);
+    return v;
+  }
   if (T.cat === 'res') {
     const g = new Graphics();
     for (const [ox, oy, s, c] of [[-9, 0, 12, 0x8f7556], [6, -6, 13, C.scrap], [4, 3, 9, 0xa88a63], [-3, -12, 8, 0x7a6550]])
@@ -367,7 +376,7 @@ export function draw(alpha: number, circle: { sx: number; sy: number; r: number 
     const col = e.team === ME ? C.ally : C.enemy;
     const b = bodyOf(e.type, r, ox, oy);
     v.root.x = ox; v.root.y = oy;
-    if (isRes(e)) { v.root.zIndex = oy; v.root.alpha = 0.5 + (0.5 * e.amt) / 1500; continue; }
+    if (isRes(e)) { v.root.zIndex = oy - 1; v.root.alpha = e.type === 'geyser' ? (e.amt > 0 ? 1 : 0.4) : 0.5 + (0.5 * e.amt) / 1500; continue; }
     if (isB(e)) {
       v.root.zIndex = oy + bldHs(r) * K;
       v.root.alpha = e.built ? 1 : 0.55;
@@ -390,7 +399,7 @@ export function draw(alpha: number, circle: { sx: number; sy: number; r: number 
           over.rect(ox - bw / 2, below - 6, bw, 5).fill({ color: 0x000000, alpha: 0.6 });
           over.rect(ox - bw / 2, below - 6, (bw * q.t) / q.total, 5).fill(C.accent);
         } else if (e.loop) s = (s ? s + '\n' : '') + '∞ ' + TY[e.loop].name;
-        if (e.type === 'pump') s = '+' + (e.rate / 1000).toFixed(1) + '/s';
+        if (e.type === 'pump') s = '採氣 ' + gasWorkers(g, e) + '/' + GAS.cap;
         setStatus(e.id, s, ox, below + (q ? 12 : 4), e.type === 'pump' ? C.gas : C.dim, 11);
       } else setStatus(e.id, '', 0, 0, 0);
     } else {
@@ -447,8 +456,8 @@ export function draw(alpha: number, circle: { sx: number; sy: number; r: number 
 
   // 抽氣塔範圍
   const placing = st.mode && st.mode.k === 'place' ? st.mode : null;
-  const showPump = (placing && placing.type === 'pump') || [...st.sel].some(id => g.byId.get(id)?.type === 'pump');
-  if (showPump) for (const b of g.ents) if (b.team === ME && b.type === 'pump') under.circle(b.x / SUB, b.y / SUB, PUMP.radius).stroke({ width: 1.5 / K, color: C.gas, alpha: 0.4 });
+  // 放採氣站時把空的氣泉標出來
+  if (placing && placing.type === 'pump') for (const gy of g.ents) if (gy.type === 'geyser' && !gy.dead && placeCheck(g, ME, 'pump', Math.round(gy.x / SUB), Math.round(gy.y / SUB)).ok) under.circle(gy.x / SUB, gy.y / SUB, gy.r / SUB + 10).stroke({ width: 2 / K, color: C.gas, alpha: 0.8 });
   // 已確認、還沒開工的建築：地面上的灰色預定地
   for (const p of plannedSites(g, ME)) {
     const hs = bldHs(TY[p.type].r);
@@ -460,12 +469,8 @@ export function draw(alpha: number, circle: { sx: number; sy: number; r: number 
     const ck = placeCheck(g, ME, placing.type, Math.round(placing.x), Math.round(placing.y));
     const col = ck.ok ? C.ok : C.bad, ox = placing.x, oy = placing.y * K;
     plan.roundRect(placing.x - hs, placing.y - hs, hs * 2, hs * 2, hs * 0.2).fill({ color: col, alpha: 0.18 }).stroke({ width: 2.5 / K, color: col });
-    if (placing.type === 'pump') {
-      plan.circle(placing.x, placing.y, PUMP.radius).stroke({ width: 1.5 / K, color: C.gas, alpha: 0.6 });
-      let n = 0;
-      for (const o of g.ents) if (o.team === ME && o.type === 'pump' && (o.x / SUB - placing.x) ** 2 + (o.y / SUB - placing.y) ** 2 < (PUMP.radius * 2) ** 2) n++;
-      setStatus(-1, n ? '與 ' + n + ' 座重疊：產量 -' + Math.min(80, 40 * n) + '%' : '', ox, oy - bldH(placing.type, r) - hs * K - 22, C.bad);
-    } else setStatus(-1, '', 0, 0, 0);
+    setStatus(-1, '', 0, 0, 0);
+
     drawBuilding(placeGhost, placing.type, r, col, 0.55);
     placeGhost.position.set(ox, oy);
     placeGhost.visible = true;

@@ -1,5 +1,5 @@
 // 地圖手勢：點、連點、按住圈選、拖曳、雙指縮放、放置模式。放開手指時才判定，不加延遲。
-import { circleSelect, clampCam, handleTap, stopCamAnim } from './actions';
+import { circleSelect, clampCam, handleTap, snapGeyser, stopCamAnim } from './actions';
 import { unlockAudio } from './audio';
 import { gesture } from './hud';
 import { K, s2w } from './render';
@@ -36,8 +36,9 @@ function setGhost(sx: number, sy: number) {
   const m = st.mode;
   if (!m || m.k !== 'place') return;
   const w = s2w(sx, sy);
-  m.x = Math.max(0, Math.min(W, w.x));
-  m.y = Math.max(0, Math.min(H, w.y));
+  const snap = m.type === 'pump' ? snapGeyser(w.x, w.y) : null;
+  m.x = snap ? snap.x : Math.max(0, Math.min(W, w.x));
+  m.y = snap ? snap.y : Math.max(0, Math.min(H, w.y));
 }
 
 export function initInput(cv: HTMLCanvasElement) {

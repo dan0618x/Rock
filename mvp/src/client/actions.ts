@@ -170,8 +170,25 @@ export function clearMode() {
   if (t.className === 'mode') { t.style.opacity = '0'; }
   refreshCmds(true);
 }
+/** 放採氣站時，位置吸附到附近（預設 140 像素內）還能蓋的氣泉 */
+export function snapGeyser(x: number, y: number, range = 140) {
+  let best: { x: number; y: number } | null = null, bd = range * range;
+  for (const gy of st.g.ents) {
+    if (gy.dead || gy.type !== 'geyser') continue;
+    const gx = Math.round(gy.x / SUB), gyy = Math.round(gy.y / SUB);
+    const d = (gx - x) * (gx - x) + (gyy - y) * (gyy - y);
+    if (d < bd && placeCheck(st.g, ME, 'pump', gx, gyy).ok) { bd = d; best = { x: gx, y: gyy }; }
+  }
+  return best;
+}
 export function enterPlace(type: TypeId) {
   const c = s2w(view.w / 2, view.h * 0.45);
+  if (type === 'pump') {
+    // 先找畫面中央附近的氣泉，沒有就找離工兵最近的
+    const ws = selEnts().filter(e => e.type === 'worker');
+    const near = snapGeyser(c.x, c.y, 600) || (ws.length ? snapGeyser(ex(ws[0]), ey(ws[0]), 1500) : null);
+    if (near) { c.x = near.x; c.y = near.y; camTo(near.x, near.y, 200); }
+  }
   st.mode = { k: 'place', type, x: c.x, y: c.y };
   toast('放置 ' + TY[type].name + '：單指移動建築，雙指移動鏡頭', 'mode');
   closePop();
@@ -208,8 +225,8 @@ export function toggleLoop(es: Ent[], type: TypeId) {
     gesture('<b>長按</b> → 循環生產');
   }
 }
-export function upgrade(es: Ent[], kind: 'upg' | 'exp') {
-  send({ c: 'up', ids: ids(es), kind }, kind === 'upg' ? '開始升級主堡 Lv2' : '開始擴建');
+export function upgrade(es: Ent[], kind: 'upg') {
+  send({ c: 'up', ids: ids(es), kind }, '開始升級主堡 Lv' + (st.g.teams[ME].baseLv + 1));
 }
 export function recall() {
   const idle = own(e => e.type === 'worker' && e.order.k === 'idle');
@@ -265,6 +282,7 @@ export function handleTap(sx: number, sy: number) {
     if (k.k === 'bld') { setRally(k.es, { x: ex(hit), y: ey(hit), res: hit.id }); return; }
   }
   if (hit && hit.team === ME && isB(hit) && !hit.built && k.k === 'worker') { resumeBuild(k.es, hit); return; }
+  if (hit && hit.team === ME && hit.type === 'pump' && hit.built && k.k === 'worker') { gatherCmd(k.es, hit); gesture('<b>點採氣站</b> → 工兵採氣'); return; }
   if (hit && hit.team === ME && hit.type === 'base' && hit.built && k.k === 'worker') {
     const carriers = k.es.filter(w => w.carry > 0);
     if (carriers.length) {

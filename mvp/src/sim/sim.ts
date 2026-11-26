@@ -1,11 +1,11 @@
 // 模擬核心：固定每秒 20 步、整數運算、同樣的指令序列在任何裝置都得到同樣結果。
 // 不碰畫面、觸控、時鐘；畫面層只讀狀態，所有操作都透過指令進來。
 import {
-  BASE_UP, BUILD_REQ, CARRY, EXPAND, MAP_H, MAP_W, MINE_CAP, MINE_TIME, POP_START, PROD, PUMP, QUEUE_MAX,
+  BASE_UP, BUILD_REQ, CARRY, GAS, MAP_H, MAP_W, MINE_CAP, MINE_TIME, POP, PROD, QUEUE_MAX,
   SCRAP_AMT, START, TIME_LIMIT, TY, UNIT_REQ, VS, type TypeId,
 } from './data';
 import { S, TPS, dist, dist2, idiv, isqrt, px, speedPerTick, ticks } from './math';
-import { BASE0, BASE1, FIELDS, MAIN_PILES0, TERRAIN, mirror } from './map';
+import { BASE0, BASE1, FIELDS, MAIN_GAS0, MAIN_PILES0, TERRAIN, mirror } from './map';
 import { CELL, GH, GW, findPath, insideObstacle, los, nearFree, newNav, rebuildNav, type NavGrid, type Obstacle } from './nav';
 import type { BuildJob, Cmd, Ent, Form, Order, QItem, SimEvent, Team, TeamState } from './types';
 
@@ -48,7 +48,7 @@ export function spawn(g: Game, type: TypeId, team: Team | -1, xpx: number, ypx: 
   const e: Ent = {
     id: g.nextId++, type, team, x, y, px: x, py: y, fx: team === 1 ? -1024 : 1024, fy: 0,
     hp: T.hp * HP, maxHp: T.hp * HP, r: px(T.r), built, prog: 0, cd: 0, order: { k: 'idle' }, bq: [], q: [],
-    loop: null, rally: null, carry: 0, amt: T.cat === 'res' ? SCRAP_AMT : 0, nav: null, rate: 0,
+    loop: null, rally: null, carry: 0, cg: false, amt: type === 'scrap' ? SCRAP_AMT : type === 'geyser' ? GAS.amt : 0, nav: null, rate: 0,
     shotAt: -99, shotTid: 0, hitAt: -99, dead: false,
   };
   if (!built) e.hp = Math.max(1, idiv(e.maxHp, 10));
@@ -67,7 +67,7 @@ export const FIELD_COUNT = FIELDS[0].length;
 const TERR: Obstacle[] = TERRAIN.map((t, i) => ({ x: px(t.x), y: px(t.y), r: px(t.r), id: -(i + 1) }));
 
 const newTeam = (): TeamState => ({
-  scrap: START.scrap * K, gas: START.gas * K, baseLv: 1, exp: 0,
+  scrap: START.scrap * K, gas: START.gas * K, baseLv: 1,
   stats: { made: 0, lost: 0, killed: 0, mined: 0, gassed: 0 },
 });
 
@@ -89,12 +89,16 @@ export function createGame(seed = 1): Game {
     const B = baseOf(team);
     spawn(g, 'base', team, B.x, B.y);
     for (const p0 of MAIN_PILES0) { const p = team === 0 ? p0 : mirror(p0.x, p0.y); spawn(g, 'scrap', -1, p.x, p.y); }
-    for (const f of FIELDS[team]) for (const p of f.piles) spawn(g, 'scrap', -1, p.x, p.y);
+    for (const p0 of MAIN_GAS0) { const p = team === 0 ? p0 : mirror(p0.x, p0.y); spawn(g, 'geyser', -1, p.x, p.y); }
+    for (const f of FIELDS[team]) {
+      for (const p of f.piles) spawn(g, 'scrap', -1, p.x, p.y);
+      for (const p of f.gas) spawn(g, 'geyser', -1, p.x, p.y);
+    }
   }
   for (const team of [0, 1] as Team[]) {
     const B = baseOf(team), sg = team === 0 ? 1 : -1;
     const ws: Ent[] = [];
-    for (let i = 0; i < START.workers; i++) ws.push(spawn(g, 'worker', team, B.x + sg * (60 + i * 36), B.y - sg * 90));
+    for (let i = 0; i < START.workers; i++) ws.push(spawn(g, 'worker', team, B.x + sg * (80 + (i % 4) * 36), B.y + sg * (-110 + Math.floor(i / 4) * 40)));
     for (const w of ws) gatherOne(g, w, nearestRes(g, w), false);
   }
   rebuildNav(g.nav, obstacles(g));
@@ -108,9 +112,10 @@ export const hasBuilt = (g: Game, team: Team, t: TypeId) => g.ents.some(e => e.t
 export const techLv = (g: Game, team: Team) => (hasBuilt(g, team, 'base') ? g.teams[team].baseLv : 0);
 export function popCap(g: Game, team: Team) {
   if (!hasBuilt(g, team, 'base')) return 0;
-  let c = POP_START;
-  for (let i = 0; i < g.teams[team].exp; i++) c += EXPAND.add[i];
-  return c;
+  // 每座主堡 +15、每座補給站 +8，最多 100
+  let c = 0;
+  for (const e of g.ents) if (e.team === team && !e.dead && e.built) c += e.type === 'base' ? POP.base : e.type === 'supply' ? POP.supply : 0;
+  return Math.min(POP.max, c);
 }
 export function popUsed(g: Game, team: Team) {
   let u = 0;
@@ -140,13 +145,11 @@ export function buildReq(g: Game, team: Team, t: TypeId): string {
   const lv = BUILD_REQ[t] || 0;
   return techLv(g, team) < lv ? '需主堡 Lv' + lv : '';
 }
-export function nextUp(g: Game, team: Team, kind: 'upg' | 'exp'): { max: true } | { max: false; cost: [number, number]; t: number } {
-  const T = g.teams[team];
-  if (kind === 'upg') { const i = T.baseLv - 1; return i >= BASE_UP.cost.length ? { max: true } : { max: false, cost: BASE_UP.cost[i], t: BASE_UP.t[i] }; }
-  const i = T.exp;
-  return i >= EXPAND.add.length ? { max: true } : { max: false, cost: EXPAND.cost[i], t: EXPAND.t[i] };
+export function nextUp(g: Game, team: Team, _kind: 'upg' = 'upg'): { max: true } | { max: false; cost: [number, number]; t: number } {
+  const i = g.teams[team].baseLv - 1;
+  return i >= BASE_UP.cost.length ? { max: true } : { max: false, cost: BASE_UP.cost[i], t: BASE_UP.t[i] };
 }
-export const upInProgress = (g: Game, team: Team, kind: 'upg' | 'exp') => g.ents.some(e => e.team === team && !e.dead && e.type === 'base' && e.q.some(q => q.kind === kind));
+export const upInProgress = (g: Game, team: Team, _kind: 'upg' = 'upg') => g.ents.some(e => e.team === team && !e.dead && e.type === 'base' && e.q.some(q => q.kind === 'upg'));
 
 export function minersOf(g: Game, b: Ent) {
   let n = 0;
@@ -171,8 +174,13 @@ export function placeCheck(g: Game, team: Team, type: TypeId, xpx: number, ypx: 
   const T = TY[type];
   if (xpx < T.r || ypx < T.r || xpx > MAP_W - T.r || ypx > MAP_H - T.r) return { ok: false, why: '超出地圖' };
   const x = px(xpx), y = px(ypx);
+  let onGeyser: Ent | null = null;
+  if (type === 'pump') {
+    for (const o of g.ents) if (!o.dead && o.type === 'geyser' && dist2(o.x, o.y, x, y) <= px(8) * px(8)) onGeyser = o;
+    if (!onGeyser) return { ok: false, why: '採氣站要蓋在氣泉上' };
+  }
   for (const o of g.ents) {
-    if (o.dead || !(isB(o) || isRes(o))) continue;
+    if (o.dead || !(isB(o) || isRes(o)) || o === onGeyser) continue;
     const m = o.r + px(T.r + 10);
     if (dist2(o.x, o.y, x, y) < m * m) return { ok: false, why: '這裡放不下，換個位置' };
   }
@@ -231,12 +239,21 @@ export function nearestRes(g: Game, e: { x: number; y: number }): Ent | null {
   for (const w of g.ents) if (!w.dead && w.type === 'worker' && w.order.k === 'gather' && w !== e) busy.set(w.order.res, (busy.get(w.order.res) || 0) + 1);
   let b: Ent | null = null, bd = Infinity;
   for (const r of g.ents) {
-    if (r.dead || !isRes(r) || r.amt <= 0) continue;
+    if (r.dead || r.type !== 'scrap' || r.amt <= 0) continue;
     const d = isqrt(dist2(e.x, e.y, r.x, r.y)) + (busy.get(r.id) || 0) * px(70);
     if (d < bd) { bd = d; b = r; }
   }
   return b;
 }
+/** 採氣站底下的氣泉 */
+export const geyserUnder = (g: Game, p: Ent) => g.ents.find(o => !o.dead && o.type === 'geyser' && o.x === p.x && o.y === p.y) || null;
+/** 正在採這座採氣站的工兵數 */
+export function gasWorkers(g: Game, p: Ent) {
+  let n = 0;
+  for (const w of g.ents) if (!w.dead && w.type === 'worker' && w.order.k === 'gather' && w.order.res === p.id) n++;
+  return n;
+}
+const isGasSite = (g: Game, r: Ent, team: Team | -1) => r.type === 'pump' && r.built && !r.dead && r.team === team && (geyserUnder(g, r)?.amt || 0) > 0;
 function nearestDrop(g: Game, e: Ent): Ent | null {
   let b: Ent | null = null, bd = Infinity;
   for (const o of g.ents) if (!o.dead && o.team === e.team && o.type === 'base' && o.built) { const d = dist2(e.x, e.y, o.x, o.y); if (d < bd) { bd = d; b = o; } }
@@ -470,17 +487,22 @@ function updUnit(g: Game, e: Ent) {
     }
     case 'gather': {
       let r = g.byId.get(o.res);
+      const gas = !!r && r.type === 'pump';
       if (o.st === 'to') {
-        if (!r || r.dead || r.amt <= 0) {
+        if (gas ? !isGasSite(g, r!, e.team) : (!r || r.dead || r.amt <= 0)) {
           r = nearestRes(g, e) || undefined;
           if (!r) { e.order = { k: 'idle' }; break; }
           o.res = r.id;
         }
+        if (!r) break;
         if (dist2(e.x, e.y, r.x, r.y) > sq(r.r + e.r + px(2))) walk(g, e, r, spd);
-        else { o.st = 'mine'; o.t = ticks(MINE_TIME); e.nav = null; }
+        else { o.st = 'mine'; o.t = ticks(r.type === 'pump' ? GAS.time : MINE_TIME); e.nav = null; }
       } else if (o.st === 'mine') {
         if (--o.t <= 0) {
-          if (r && !r.dead && r.amt > 0) { const n = Math.min(r.amt, CARRY); r.amt -= n; e.carry = n; if (r.amt <= 0) r.dead = true; }
+          if (gas) {
+            const gy = geyserUnder(g, r!);
+            if (gy && gy.amt > 0 && !r!.dead) { const n = Math.min(gy.amt, GAS.carry); gy.amt -= n; e.carry = n; e.cg = true; }
+          } else if (r && !r.dead && r.amt > 0) { const n = Math.min(r.amt, CARRY); r.amt -= n; e.carry = n; e.cg = false; if (r.amt <= 0) r.dead = true; }
           o.st = 'back';
         }
       } else {
@@ -504,7 +526,9 @@ function updUnit(g: Game, e: Ent) {
     case 'build': {
       const BT = TY[o.type];
       if (!o.bid) {
-        if (dist2(e.x, e.y, px(o.x), px(o.y)) > sq(px(BT.r) + e.r + px(4))) goTo(g, e, px(o.x), px(o.y), spd);
+        const d2 = dist2(e.x, e.y, px(o.x), px(o.y));
+        // 靠近工地就直線走過去（工地可能壓在氣泉這種障礙物上，尋路會停在外面）
+        if (d2 > sq(px(BT.r) + e.r + px(4))) { if (d2 < sq(px(220))) moveStraight(e, px(o.x), px(o.y), spd); else goTo(g, e, px(o.x), px(o.y), spd); }
         else {
           const ck = placeCheck(g, team, o.type, o.x, o.y, e.id);
           if (!ck.ok) {
@@ -537,9 +561,10 @@ function updUnit(g: Game, e: Ent) {
 function deposit(g: Game, e: Ent) {
   if (!e.carry || e.team < 0) return;
   const T = g.teams[e.team as Team];
-  T.scrap += e.carry * K;
-  T.stats.mined += e.carry;
+  if (e.cg) { T.gas += e.carry * K; T.stats.gassed += e.carry * K; }
+  else { T.scrap += e.carry * K; T.stats.mined += e.carry; }
   e.carry = 0;
+  e.cg = false;
 }
 
 function updBuilding(g: Game, b: Ent) {
@@ -564,7 +589,6 @@ function updBuilding(g: Game, b: Ent) {
   b.q.shift();
   const TS = g.teams[team];
   if (q.kind === 'upg') { TS.baseLv++; event(g, 'upgraded', team, b, '主堡升到 Lv' + TS.baseLv + '：解鎖' + BASE_UP.unlock[TS.baseLv - 2]); return; }
-  if (q.kind === 'exp') { const a = EXPAND.add[TS.exp]; TS.exp++; event(g, 'upgraded', team, b, '擴建完成：人口上限 +' + a); return; }
   // 生產單位：出現在朝集結點那一側
   const tx = b.rally ? b.rally.x : b.x + px(80) * (team === 0 ? 1 : -1);
   const ty = b.rally ? b.rally.y : b.y + px(60) * (team === 0 ? -1 : 1);
@@ -586,6 +610,12 @@ function updBuilding(g: Game, b: Ent) {
 
 function gatherOne(g: Game, w: Ent, r: Ent | null, strict: boolean): boolean {
   if (!r) return false;
+  if (r.type === 'pump') {
+    if (w.order.k === 'gather' && w.order.res === r.id) return true;
+    if (strict && gasWorkers(g, r) >= GAS.cap) return false;
+    setOrder(g, w, { k: 'gather', res: r.id, st: 'to', t: 0, base: 0 });
+    return true;
+  }
   const b = baseFor(g, w.team, r);
   if (b && w.order.k === 'gather' && w.order.base === b.id) { w.order.res = r.id; return true; }
   if (b && strict && minersOf(g, b) >= MINE_CAP) return false;
@@ -638,20 +668,6 @@ function separate(g: Game) {
   }
 }
 
-function gasTick(g: Game) {
-  const R = px(PUMP.radius * 2);
-  for (const b of g.ents) {
-    if (b.dead || b.type !== 'pump' || !b.built) continue;
-    let n = 0;
-    for (const o of g.ents) if (o !== b && !o.dead && o.team === b.team && o.type === 'pump' && o.built && dist2(o.x, o.y, b.x, b.y) < R * R) n++;
-    const pct = Math.max(PUMP.floor, 100 - PUMP.overlap * n);
-    b.rate = idiv(PUMP.rate * K * pct, 100);
-    const perTick = idiv(b.rate, TPS);
-    const T = g.teams[b.team as Team];
-    T.gas += perTick;
-    T.stats.gassed += perTick;
-  }
-}
 
 // ---------- 指令 ----------
 const mine = (g: Game, team: Team, ids: number[], f: (e: Ent) => boolean) => {
@@ -713,7 +729,13 @@ export function check(g: Game, team: Team, c: Cmd): string {
     case 'fire': return mine(g, team, c.ids, isCombat).length ? '' : '沒有戰鬥單位';
     case 'gather': {
       const r = g.byId.get(c.res);
-      if (!r || r.dead || !isRes(r)) return '廢料堆不存在';
+      if (r && r.type === 'pump') {
+        if (r.team !== team || !r.built) return '採氣站還沒蓋好';
+        if (!isGasSite(g, r, team)) return '氣泉已經採完了';
+        if (gasWorkers(g, r) >= GAS.cap) return '這座採氣站已經有 ' + GAS.cap + ' 個工兵';
+        return mine(g, team, c.ids, isWorker).length ? '' : '沒有工兵';
+      }
+      if (!r || r.dead || r.type !== 'scrap') return '廢料堆不存在';
       return mine(g, team, c.ids, isWorker).length ? '' : '沒有工兵';
     }
     case 'return': return mine(g, team, c.ids, e => isWorker(e) && e.carry > 0).length ? '' : '工兵沒有帶廢料';
@@ -899,7 +921,6 @@ export function step(g: Game, cmds: TeamCmd[] = []) {
   }
   resolveHits(g);
   separate(g);
-  gasTick(g);
   // 清除死亡
   let navChanged = false;
   const alive: Ent[] = [];
@@ -934,9 +955,9 @@ export function hash(g: Game): number {
   let h = 0x811c9dc5;
   const mix = (v: number) => { h ^= v & 0xffff; h = Math.imul(h, 16777619); h ^= (v >>> 16) & 0xffff; h = Math.imul(h, 16777619); };
   mix(g.tick); mix(g.rng); mix(g.nextId);
-  for (const t of g.teams) { mix(t.scrap); mix(t.gas); mix(t.baseLv); mix(t.exp); }
+  for (const t of g.teams) { mix(t.scrap); mix(t.gas); mix(t.baseLv); }
   for (const e of g.ents) {
-    mix(e.id); mix(e.x); mix(e.y); mix(e.hp); mix(e.amt); mix(e.carry); mix(e.prog); mix(e.q.length);
+    mix(e.id); mix(e.x); mix(e.y); mix(e.hp); mix(e.amt); mix(e.carry + (e.cg ? 7 : 0)); mix(e.prog); mix(e.q.length);
     mix(e.order.k.length + (e.order.k.charCodeAt(0) << 8));
   }
   return h >>> 0;
